@@ -14,9 +14,10 @@ function readFileBuffer(path) {
 
 function readDcm(buf, stage) {
   let dcm = dcmio.Message.readFile(buf);
-  let anon = dcmio.Anonymize(dcm.dict);
+  let anonFile = dcmio.AnonymizeFile(dcm);
+  let anon = anonFile.dict;
   let written = dcm.write(dcm.dict, );
-  let writtenAnon = dcm.write(anon);
+  let writtenAnon = anonFile.write();
   fs.writeFileSync(`stages/${stage}-raw`, Buffer.from(written))
   fs.writeFileSync(`stages/${stage}-anon`, Buffer.from(writtenAnon))
 

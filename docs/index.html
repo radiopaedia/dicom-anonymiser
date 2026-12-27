@@ -16,17 +16,17 @@
         $('#select').change(function(evt) {
             var e = evt.originalEvent, files = e.target.files;
 
+            dicomData = null;
             var reader = new FileReader()
             reader.onload = function(e) {
                 var startTime = new Date();
-                dicomData = dcmio.Message.readFile(e.target.result);
+                const source = dcmio.Message.readFile(e.target.result);
                 var readIn = (new Date()) - startTime;
                 // You can validate the original data if you want to see validation warnings.
                 // These are seperate from the whitelist policy and are only a double-check based on value type.
-                var warnings = {}//dcmio.Validator(dicomData.dict);
-                var beforeData = JSON.parse(JSON.stringify(dicomData.dict))
-                dicomData.dict = dcmio.Anonymize(dicomData.dict);
-                warnings = dcmio.Validator(dicomData.dict);
+                var beforeData = JSON.parse(JSON.stringify(source.dict))
+                dicomData = dcmio.AnonymizeFile(source);
+                var warnings = dcmio.Validator(dicomData.dict);
 
                 const renderKey = (index) => {
                     if (dcmio.TagData[index.toLowerCase()]){

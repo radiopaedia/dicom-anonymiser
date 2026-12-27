@@ -345,14 +345,20 @@ The following 237 tags are retained because they are technical imaging/acquisiti
 
 ### Usage
 
+For a DICOM Part 10 file, write the new file returned by `AnonymizeFile`.
+It rebuilds File Meta Information from the anonymized dataset and preserves
+the transfer syntax. Calling `Anonymize(dict)` alone only processes the
+dataset. Writing that dataset with the original file would retain its source
+header, including the original instance UID and any application entity titles.
+
 ```js
   import * as dcmio from "dicomanon"
   var reader = new FileReader()
   reader.onload = function(e) {
-      dicomData = dcmio.Message.readFile(e.target.result);
-      dicomData.dict = dcmio.Anonymize(dicomData.dict);
-      warnings = dcmio.Validator(dicomData.dict);
-      var buffer = dicomData.write();
+      const source = dcmio.Message.readFile(e.target.result);
+      const file = dcmio.AnonymizeFile(source);
+      const warnings = dcmio.Validator(file.dict);
+      const buffer = file.write();
   }
 ```
 

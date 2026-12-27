@@ -1,7 +1,7 @@
 import policyFor, { IPolicy } from "./Policies";
 import sjcl from "./sjcl.sha512";
 import Validator, { IValidatorWarning } from "./Validator";
-import { TagDict, TagValue } from "./Message";
+import { DicomDict, TagDict, TagValue } from "./Message";
 
 // Prefix from Medical Connections
 const UIDPREFIX = "1.2.826.0.1.3680043.10.341.";
@@ -91,7 +91,56 @@ function assertUnreachable(x: never): never {
   throw new Error("Didn't expect to get here")
 }
 
-// This is the main anonymization function.
+// Stable implementation UID under the project's root, separate from the
+// branches used for instance UIDs.
+const IMPLEMENTATION_CLASS_UID = UIDPREFIX + "1.1";
+
+function uidTag(tag: TagValue | undefined, name: string): TagValue {
+  const value = tag?.Value[0];
+  if (
+    !tag ||
+    tag.Value.length !== 1 ||
+    typeof value !== "string" ||
+    value.length > 64 ||
+    !/^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))+$/.test(value)
+  ) {
+    throw new Error(`Missing or invalid ${name}`);
+  }
+  return { vr: "UI", Value: [value] };
+}
+
+/**
+ * Anonymize a DICOM Part 10 file. Write the returned file, which has its own
+ * File Meta Information. The input file retains its original header.
+ */
+export function AnonymizeFile(file: DicomDict): DicomDict {
+  // Some files carry the instance UID only in the file meta header. Pass
+  // it through the same policy as a dataset UID before using it anywhere.
+  const dict = anonymize({
+    ...file.dict,
+    "00080018": uidTag(
+      file.dict["00080018"] ?? file.meta["00020003"],
+      "SOP Instance UID"
+    ),
+  });
+
+  // PS3.15 E.1.1 and PS3.10 Table 7.1-1. The writer supplies a fresh
+  // preamble and group length. Only the transfer syntax comes from meta.
+  const result = new DicomDict({
+    "00020001": { vr: "OB", Value: [new Uint8Array([0, 1]).buffer] },
+    "00020002": uidTag(dict["00080016"], "SOP Class UID"),
+    "00020003": uidTag(dict["00080018"], "SOP Instance UID"),
+    "00020010": uidTag(file.meta["00020010"], "Transfer Syntax UID"),
+    "00020012": { vr: "UI", Value: [IMPLEMENTATION_CLASS_UID] },
+  });
+  result.dict = dict;
+  return result;
+}
+
+/**
+ * Anonymize a dataset only. Use AnonymizeFile when writing a DICOM file
+ * so the output does not reuse the source file's identifying metadata.
+ */
 export default function anonymize(dcm: TagDict): TagDict {
   // Get the policy for this SOP Class
   var sopClassUid = dcm["00080016"]["Value"][0];
