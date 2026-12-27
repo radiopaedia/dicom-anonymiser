@@ -1,5 +1,9 @@
-import Anonymize, { AnonymizationError } from "./Anon";
-import DicomMessage, { TagDict } from "./Message";
+import Anonymize, { AnonymizationError, AnonymizeFile } from "./Anon";
+import DicomMessage, {
+  DicomDict,
+  EXPLICIT_LITTLE_ENDIAN,
+  TagDict,
+} from "./Message";
 const fs = require("fs");
 
 // Minimal CT dataset; CT's policy includes the patient module, so age/weight
@@ -16,9 +20,9 @@ function readFileBuffer(path: string): ArrayBuffer {
 
 function anonymiseFixture(path: string) {
   const dcm = DicomMessage.readFile(readFileBuffer(path));
-  const anon = Anonymize(dcm.dict);
-  const writtenBytes = Buffer.from(dcm.write(anon));
-  return { dcm, anon, writtenBytes };
+  const file = AnonymizeFile(dcm);
+  const writtenBytes = Buffer.from(file.write());
+  return { dcm, anon: file.dict, writtenBytes };
 }
 
 describe("Patient age and weight are dropped, not retained", () => {
@@ -154,8 +158,9 @@ describe("Re-anonymising an already-anonymised file strips leftover SQ tags", ()
   const SQ_TAGS_REMOVED = ["00189346", "00400275"];
   // Tags the policy rewrites rather than removes, so they are present in the
   // output but legitimately changed: age is blanked and PatientIdentityRemoved
-  // is recomputed. Neither survives a roundtrip unchanged.
-  const POLICY_REWRITES = ["00101010", "00120062"];
+  // is recomputed. This fixture also needs its missing SOP Instance UID
+  // restored from the file meta header and anonymized.
+  const POLICY_REWRITES = ["00101010", "00120062", "00080018"];
   const ROUNDTRIP_SKIP = [...SQ_TAGS_REMOVED, ...POLICY_REWRITES];
 
   it("removes the leftover SQ tags", () => {
@@ -172,7 +177,7 @@ describe("Re-anonymising an already-anonymised file strips leftover SQ tags", ()
     expect(writtenBytes.includes("TESTREQID")).toBe(false);
   });
 
-  it("leaves every non-SQ tag JSON-identical through a write/reparse roundtrip", () => {
+  it("leaves other non-SQ tags JSON-identical through a write/reparse roundtrip", () => {
     const original = DicomMessage.readFile(readFileBuffer(FIXTURE));
     const { writtenBytes } = anonymiseFixture(FIXTURE);
     const reparsed = DicomMessage.readFile(
@@ -218,7 +223,7 @@ describe("Re-anonymising an already-anonymised file strips leftover SQ tags", ()
     expect(newPx.equals(origPx)).toBe(true);
   });
 
-  it("leaves the file meta header JSON-identical through a write/reparse roundtrip", () => {
+  it("rebuilds the missing dataset instance UID from the file meta UID", () => {
     const original = DicomMessage.readFile(readFileBuffer(FIXTURE));
     const { writtenBytes } = anonymiseFixture(FIXTURE);
     const reparsed = DicomMessage.readFile(
@@ -228,8 +233,64 @@ describe("Re-anonymising an already-anonymised file strips leftover SQ tags", ()
       )
     );
 
-    expect(JSON.stringify(reparsed.meta)).toEqual(
-      JSON.stringify(original.meta)
-    );
+    expect(original.dict["00080018"]).toBeUndefined();
+    const instance = reparsed.dict["00080018"];
+    expect(instance).toBeDefined();
+    expect(instance).toEqual(reparsed.meta["00020003"]);
+    expect(instance).not.toEqual(original.meta["00020003"]);
+  });
+});
+
+describe("AnonymizeFile rebuilds File Meta Information", () => {
+  it("uses the anonymized dataset UIDs and omits identifying header fields", () => {
+    const original = new DicomDict({
+      "00020002": { vr: "UI", Value: ["2.25.1001"] },
+      "00020003": { vr: "UI", Value: ["2.25.1002"] },
+      "00020010": { vr: "UI", Value: [EXPLICIT_LITTLE_ENDIAN] },
+      "00020012": { vr: "UI", Value: ["2.25.1003"] },
+      "00020013": { vr: "SH", Value: ["OLD_IMPL"] },
+      "00020016": { vr: "AE", Value: ["SOURCE_AE"] },
+      "00020017": { vr: "AE", Value: ["SENDING_AE"] },
+      "00020018": { vr: "AE", Value: ["RECEIVING_AE"] },
+      "00020100": { vr: "UI", Value: ["2.25.1004"] },
+    });
+    original.dict = ctDict({ "00080018": { vr: "UI", Value: ["2.25.1005"] } });
+    const before = JSON.stringify(original);
+    const written = AnonymizeFile(original).write();
+    const { meta, dict } = DicomMessage.readFile(written);
+
+    expect(JSON.stringify(original)).toEqual(before);
+    expect(Object.keys(meta).sort()).toEqual([
+      "00020001", "00020002", "00020003", "00020010", "00020012",
+    ]);
+    const version = meta["00020001"].Value[0] as ArrayBuffer;
+    expect(Array.from(new Uint8Array(version))).toEqual([0, 1]);
+    expect(meta["00020002"]).toEqual(dict["00080016"]);
+    expect(meta["00020003"]).toEqual(Anonymize(original.dict)["00080018"]);
+    expect(meta["00020003"]).toEqual(dict["00080018"]);
+    expect(meta["00020010"]).toEqual(original.meta["00020010"]);
+    const bytes = Buffer.from(written);
+    for (const marker of [
+      "2.25.1001", "2.25.1002", "2.25.1003", "2.25.1004", "2.25.1005",
+      "OLD_IMPL", "SOURCE_AE", "SENDING_AE", "RECEIVING_AE",
+    ]) {
+      expect(bytes.includes(marker)).toBe(false);
+    }
+  });
+
+  it("rejects a malformed transfer syntax instead of copying it", () => {
+    const file = new DicomDict({
+      "00020010": { vr: "UI", Value: ["1.02.3"] },
+    });
+    file.dict = ctDict({ "00080018": { vr: "UI", Value: ["2.25.1005"] } });
+    expect(() => AnonymizeFile(file)).toThrow(/Transfer Syntax UID/);
+  });
+
+  it("refuses files without a usable instance UID", () => {
+    const file = new DicomDict({
+      "00020010": { vr: "UI", Value: [EXPLICIT_LITTLE_ENDIAN] },
+    });
+    file.dict = ctDict();
+    expect(() => AnonymizeFile(file)).toThrow(/SOP Instance UID/);
   });
 });
